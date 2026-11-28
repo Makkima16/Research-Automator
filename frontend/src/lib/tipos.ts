@@ -18,18 +18,34 @@ export interface DetalleCadena {
   cadena?: string;
   intencion?: string;
   alcance?: string;
+  nivel?: number;          // cadenas por niveles: cuántas anclas une con AND
+  anclas?: string[];
 }
 
-// Término obligatorio con las alternativas que se usaron en su grupo de cada cadena
+// Término obligatorio (ancla) con las alternativas que se usaron en su grupo de cada cadena.
+// En las cadenas por niveles trae también su peso (LLM) y el peso corregido por especificidad.
 export interface Obligatorio {
   termino: string;
   alternativas: string[];
+  peso?: number;
+  peso_final?: number;
+  conteo?: number;
+}
+
+// Término importante (no obligatorio): sube el ranking y, si se activa, filtra
+export interface Importante {
+  termino: string;
+  alternativas: string[];
+  peso?: number;
 }
 
 export interface IntencionCadenas {
+  modo?: 'niveles';
   intencion_consolidada?: string;
   detalles?: DetalleCadena[];
   obligatorios?: Obligatorio[];
+  importantes?: Importante[];
+  cadenas_recomendadas?: number;
 }
 
 export interface Procesamiento {
@@ -88,6 +104,8 @@ export interface ProyectoResumen {
   intencion_cadenas?: IntencionCadenas;
   terminos_clave?: string[];
   obligatorios?: Obligatorio[];
+  filtrar_importantes?: boolean;
+  niveles_ejecutados?: number[];
   procesamiento: Procesamiento;
 }
 

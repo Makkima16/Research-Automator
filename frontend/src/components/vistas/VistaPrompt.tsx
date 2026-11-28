@@ -12,6 +12,20 @@ const IDIOMAS: { valor: Idioma; etiqueta: string }[] = [
 ];
 const MAX_CADENAS = 12;
 const MAX_OBLIGATORIOS = 5;   // mismo tope que generar_cadenas.MAX_OBLIGATORIOS
+const K_MIN = 2;              // mismos valores que config.K_MIN y config.K_MAX (cadenas por niveles)
+const K_MAX = 5;
+
+// Cadenas que cubren todas las combinaciones de k términos obligatorios, de K_MIN a K_MAX
+// (lo mismo que niveles.recomendadas en el servidor), sin pasar del tope de cadenas
+function recomendadas(n: number) {
+  let total = 0;
+  for (let k = K_MIN; k <= Math.min(n, K_MAX); k++) {
+    let c = 1;
+    for (let i = 0; i < k; i++) c = (c * (n - i)) / (i + 1);
+    total += c;
+  }
+  return Math.min(total, MAX_CADENAS);
+}
 
 export function VistaPrompt() {
   const { proyecto, campos, editarPrompt, guardarCampos, generar, ocupado, aclaracion } = useApp();
@@ -24,6 +38,8 @@ export function VistaPrompt() {
     editarPrompt({ num });
     guardarCampos({ num });
   };
+  const nTerminos = campos.terminos_clave.length;
+  const recomendado = nTerminos >= K_MIN ? recomendadas(nTerminos) : null;
 
   return (
     <section className={`${css.seccion} fade-in`}>
@@ -47,9 +63,10 @@ export function VistaPrompt() {
             etiqueta="Términos obligatorios" placeholder="Ej.: mujeres · Enter para añadir"
             cambiar={(terminos_clave) => { editarPrompt({ terminos_clave }); guardarCampos({ terminos_clave }); }} />
           <p className={css.ayuda}>
-            Cada término aparecerá en todas las cadenas, traducido y con sinónimos, y los papers que lo mencionan
-            subirán en el ranking. Si son varios, el paper debe tener todos. Para dar variantes de un mismo término,
-            sepáralas con coma en el mismo chip (p. ej. «mujeres, estudiantes mujeres»).
+            Cada término se busca traducido y con sinónimos, y los papers que lo mencionan suben en el ranking. Con
+            uno solo, aparece en todas las cadenas. Con dos o más, las cadenas combinan los términos por niveles: primero
+            todos a la vez y, si eso trae menos de 20 papers, de a menos (como mínimo de a dos). Para dar variantes de
+            un mismo término, sepáralas con coma en el mismo chip (p. ej. «mujeres, estudiantes mujeres»).
           </p>
         </div>
 
@@ -61,6 +78,14 @@ export function VistaPrompt() {
               <span>{campos.num}</span>
               <button className="btn btn-icon" aria-label="Más cadenas" onClick={() => cambiarNum(campos.num + 1)}>+</button>
             </div>
+            {recomendado != null && (
+              recomendado === campos.num
+                ? <small className={css.recomendado}>Recomendado para {nTerminos} términos</small>
+                : <button className={`btn btn-ghost ${css.recomendado}`} onClick={() => cambiarNum(recomendado)}
+                    title="Cubre todas las combinaciones de los términos obligatorios">
+                    Recomendado: {recomendado} · usar
+                  </button>
+            )}
           </div>
           <div className="field">
             <label>Idioma de las cadenas</label>

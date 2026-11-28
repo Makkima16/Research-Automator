@@ -71,6 +71,22 @@ MIN_PUBLICATION_YEAR = 2015
 # resultados, era lo que limitaba cuántos papers veía el usuario.
 MAX_RESULTS_PER_QUERY = 25
 
+# Cadenas por niveles (experimental; ver niveles.py). Con 2 o más términos
+# obligatorios (anclas), las cadenas se arman como combinaciones de K_MIN a
+# K_MAX anclas unidas con AND, en lugar de que el LLM escriba estrategias
+# libres. La búsqueda corre primero el nivel más estricto y baja al siguiente
+# solo si los papers únicos no llegan a UMBRAL_NIVEL. Los términos importantes
+# (no obligatorios) que detecta el LLM suben el ranking; como filtro solo se
+# usan si el proyecto activa `filtrar_importantes`.
+CADENAS_POR_NIVELES = True
+K_MIN = 2
+K_MAX = 5
+UMBRAL_NIVEL = 20
+# Corrige el peso que el LLM da a cada ancla con su especificidad (cuántos
+# papers la mencionan en OpenAlex: menos papers = más específica). Una
+# solicitud a OpenAlex por ancla al generar las cadenas.
+VALIDAR_PESOS_CON_CONTEO = True
+
 # Segundos que se dejan pasar entre una solicitud y la siguiente a las
 # plataformas de papers (las tres de arriba y Sci-Hub), sin importar a cuál
 # vayan, para no saturarlas

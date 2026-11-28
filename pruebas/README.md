@@ -17,6 +17,18 @@ cd pruebas
 ../venv/bin/python testeo_general.py
 ```
 
+## `niveles_conceptos.py` (en esta carpeta, se ejecuta con `pruebas/` como cwd)
+
+Mide cuántos papers trae cada nivel k (cantidad de conceptos unidos con AND, de 2 a 5) en OpenAlex,
+Semantic Scholar y Scopus, con los conceptos DIAAS + INFOGEST + Machine Learning y tres extras. Sirve
+para decidir el mínimo y el máximo de conceptos por cadena y el umbral para bajar de nivel. No toca
+`busqueda/` ni la base de datos; guarda el detalle en un JSON:
+
+```bash
+cd pruebas
+../venv/bin/python niveles_conceptos.py 100 niveles_conceptos.json
+```
+
 ## Antes de ejecutar
 
 - Activar el entorno desde la raíz del proyecto: `source venv/bin/activate`.
