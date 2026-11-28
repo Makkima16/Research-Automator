@@ -7,7 +7,7 @@ import css from './VistaCadenas.module.css';
 
 export function VistaCadenas() {
   const {
-    proyecto, editarCadenas, guardarCadenas, editarParametro, guardarParametro,
+    proyecto, editarCadenas, guardarCadenas, editarParametro, guardarParametro, guardarCampos,
     volverAlPrompt, volverAResultados, buscar,
   } = useApp();
   const [abiertas, setAbiertas] = useState<Set<number>>(new Set());
@@ -17,6 +17,8 @@ export function VistaCadenas() {
   const intencion = proyecto.intencion_cadenas ?? {};
   const intencionTexto = intencion.intencion_consolidada || proyecto.intencion_busqueda || '';
   const detalles = intencion.detalles ?? [];
+  const porNiveles = intencion.modo === 'niveles';
+  const importantes = intencion.importantes ?? [];
 
   const alternar = (i: number) => setAbiertas((s) => {
     const nuevo = new Set(s);
@@ -53,12 +55,39 @@ export function VistaCadenas() {
       {intencionTexto && <p className={css.intencion}><strong>Intención de búsqueda:</strong> {intencionTexto}</p>}
       {(proyecto.obligatorios ?? []).length > 0 && (
         <div className={css.obligatorios}>
-          <strong>Términos obligatorios en todas las cadenas:</strong>
+          <strong>{porNiveles ? 'Términos obligatorios (anclas):' : 'Términos obligatorios en todas las cadenas:'}</strong>
           {(proyecto.obligatorios ?? []).map((o) => (
-            <span className={css.obligatorio} key={o.termino} title={`Alternativas: ${o.alternativas.join(' OR ')}`}>
+            <span className={css.obligatorio} key={o.termino}
+              title={`Alternativas: ${o.alternativas.join(' OR ')}${o.peso_final != null ? ` · peso ${o.peso_final}` : ''}${o.conteo != null ? ` · ${o.conteo.toLocaleString('es')} papers en OpenAlex` : ''}`}>
               {o.termino} <small>→ {o.alternativas.join(' OR ')}</small>
             </span>
           ))}
+        </div>
+      )}
+      {porNiveles && (
+        <div className={css.niveles}>
+          <p>
+            Cada cadena combina k términos obligatorios con AND. La búsqueda corre primero el nivel más alto y solo baja al
+            siguiente si los papers únicos no llegan a 20.
+            {intencion.cadenas_recomendadas != null && <> Cadenas recomendadas para {(proyecto.obligatorios ?? []).length} términos: <strong>{intencion.cadenas_recomendadas}</strong>.</>}
+          </p>
+          {importantes.length > 0 && (
+            <>
+              <div className={css.obligatorios}>
+                <strong>Términos importantes (suben el ranking):</strong>
+                {importantes.map((t) => (
+                  <span className={css.importante} key={t.termino} title={`Alternativas: ${t.alternativas.join(' OR ')}`}>
+                    {t.termino}
+                  </span>
+                ))}
+              </div>
+              <label className={css.casilla}>
+                <input type="checkbox" checked={!!proyecto.filtrar_importantes}
+                  onChange={(e) => guardarCampos({ filtrar_importantes: e.target.checked })} />
+                Exigir además al menos un término importante (más preciso, menos papers: si un nivel no alcanza el umbral, se repite sin este filtro)
+              </label>
+            </>
+          )}
         </div>
       )}
 
@@ -70,7 +99,14 @@ export function VistaCadenas() {
           return (
             <div className={css.cadena} key={i}>
               <div className={css.fila}>
-                <span className={css.numero}>{i + 1}</span>
+                <span className={css.numeroCaja}>
+                  <span className={css.numero}>{i + 1}</span>
+                  {det?.nivel != null && det.cadena === texto && (
+                    <span className={css.nivel} title={`Une ${det.nivel} términos obligatorios: ${(det.anclas ?? []).join(' + ')}`}>
+                      k={det.nivel}
+                    </span>
+                  )}
+                </span>
                 <input className={`input ${css.texto}`} data-cadena value={texto} spellCheck={false} aria-label={`Cadena ${i + 1}`}
                   onChange={(e) => cambiarTexto(i, e.target.value)}
                   onBlur={() => guardarCadenas(queries)}

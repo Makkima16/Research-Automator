@@ -211,7 +211,7 @@ def _pares_de(efectiva, obligatorios=()):
             for i in range(len(positivos)) for j in range(i + 1, len(positivos))]
 
 
-def fetch_openalex(query, email, min_year=None, max_results=100, per_page=200, obligatorios=()):
+def fetch_openalex(query, email, min_year=None, max_results=100, per_page=200, obligatorios=(), rescates=True):
     """Busca una query en OpenAlex (título y abstract), paginando con cursor
     hasta max_results. Si trae menos de UMBRAL_RESCATE_FULLTEXT resultados,
     aplica dos rescates y fusiona lo nuevo, deduplicado por DOI (o id de
@@ -219,7 +219,10 @@ def fetch_openalex(query, email, min_year=None, max_results=100, per_page=200, o
     1. Pares de grupos (solo con 3 o más grupos AND): cada par es más preciso
        que el texto completo (ver _pares_de).
     2. Texto completo (default.search): lo más amplio; rescata cadenas que
-       devuelven 0 resultados en título y abstract."""
+       devuelven 0 resultados en título y abstract.
+    Con rescates=False (cadenas por niveles, ver niveles.py) no se aplica
+    ninguno: el rescate es bajar de nivel, y el texto completo traía papers sin
+    ninguna ancla que además hacían creer que el nivel alcanzaba el umbral."""
     efectiva, recortada = limites_motores.ajustar(query, "openalex", construir_filtro)
     if recortada:
         print(f"  [aviso] la cadena era demasiado larga para OpenAlex; se recortaron alternativas: {efectiva!r}")
@@ -228,7 +231,7 @@ def fetch_openalex(query, email, min_year=None, max_results=100, per_page=200, o
         filtro += f",from_publication_date:{min_year}-01-01"
 
     results, error = _paginar(filtro, query, email, max_results, per_page)
-    if error or len(results) >= UMBRAL_RESCATE_FULLTEXT:
+    if error or not rescates or len(results) >= UMBRAL_RESCATE_FULLTEXT:
         return results
     base = len(results)
 
@@ -276,13 +279,15 @@ def fetch_openalex(query, email, min_year=None, max_results=100, per_page=200, o
     return results
 
 
-def fetch_all(queries, email, min_year, max_results_per_query, obligatorios=()):
+def fetch_all(queries, email, min_year, max_results_per_query, obligatorios=(), rescates=True):
     """Corre todas las queries y deduplica por DOI (o por id de OpenAlex si
-    el paper no tiene DOI). `obligatorios`: ver _pares_de."""
+    el paper no tiene DOI). `obligatorios`: ver _pares_de; `rescates`: ver
+    fetch_openalex."""
     seen = {}
     for q in queries:
         print(f"  Buscando en OpenAlex: {q!r}")
-        rows = fetch_openalex(q, email, min_year, max_results_per_query, obligatorios=obligatorios)
+        rows = fetch_openalex(q, email, min_year, max_results_per_query, obligatorios=obligatorios,
+                              rescates=rescates)
         for row in rows:
             key = row["doi"] or row["openalex_id"]
             if key in seen:

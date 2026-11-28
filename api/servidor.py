@@ -52,6 +52,7 @@ import fetch_scopus
 import fetch_semantic_scholar
 import completar_abstracts
 import generar_cadenas
+import niveles
 import rank_and_filter
 
 NOMBRE_SIN_TITULO = "Proyecto sin título"
@@ -115,6 +116,8 @@ def cargar_proyectos():
         proyecto.setdefault("max_resultados", config.MAX_RESULTS_PER_QUERY)
         proyecto.setdefault("terminos_clave", [])
         proyecto.setdefault("obligatorios", [])
+        proyecto.setdefault("filtrar_importantes", False)
+        proyecto.setdefault("niveles_ejecutados", [])
         proyecto.setdefault("cadenas_usadas", len(proyecto["queries"]) if proyecto.get("papers") else 0)
         proyecto["procesamiento"] = _normalizar_procesamiento(proyecto.get("procesamiento"))
         if proyecto["procesamiento"]["activo"]:
@@ -150,6 +153,8 @@ def crear_proyecto():
         "queries": [],
         "terminos_clave": [],   # términos obligatorios que escribió el usuario
         "obligatorios": [],     # esos términos con sus alternativas (los arma generar_cadenas)
+        "filtrar_importantes": False,  # cadenas por niveles: exigir también un término importante
+        "niveles_ejecutados": [],      # niveles k que corrió la última búsqueda (ver niveles.py)
         "min_year": config.MIN_PUBLICATION_YEAR,       # None = sin límite inferior
         "max_resultados": config.MAX_RESULTS_PER_QUERY,  # por cadena y por plataforma
         "busqueda": None,       # identificador de la búsqueda en curso (ver _buscar)
@@ -187,6 +192,8 @@ def _parametros_busqueda(proyecto, datos):
             proyecto["max_resultados"] = max(1, min(int(datos["max_resultados"]), MAX_RESULTADOS_POR_CADENA))
         except (TypeError, ValueError):
             pass
+    if isinstance(datos.get("filtrar_importantes"), bool):
+        proyecto["filtrar_importantes"] = datos["filtrar_importantes"]
 
 
 def actualizar_proyecto(pid, datos):
@@ -328,13 +335,14 @@ def generar(pid, datos):
 
 # ---------- búsqueda ----------
 
-def _fuentes(obligatorios=()):
+def _fuentes(obligatorios=(), rescates=True):
     """(nombre, activa, función(cadenas, año mínimo, límite)) de cada plataforma, según config.py.
     OpenAlex recibe los términos obligatorios para que su rescate por pares de
-    grupos no los descarte."""
+    grupos no los descarte; con cadenas por niveles los rescates se apagan
+    (rescates=False: el rescate es bajar de nivel)."""
     return [
         ("OpenAlex", True, lambda qs, anio, lim: fetch_papers.fetch_all(
-            qs, config.CONTACT_EMAIL, anio, lim, obligatorios=obligatorios)),
+            qs, config.CONTACT_EMAIL, anio, lim, obligatorios=obligatorios, rescates=rescates)),
         ("Semantic Scholar", config.USAR_SEMANTIC_SCHOLAR, lambda qs, anio, lim: fetch_semantic_scholar.fetch_all(
             qs, config.SEMANTIC_SCHOLAR_API_KEY, anio, lim)),
         ("Scopus", config.USAR_SCOPUS and bool(config.SCOPUS_API_KEY),
@@ -411,23 +419,52 @@ def _terminar(pid, token, **cambios):
         _guardar(_PROYECTOS[pid], con_papers="papers" in cambios)
 
 
-def _buscar(pid, token, cadenas, min_year, max_resultados, obligatorios=()):
+def _unicos(por_fuente):
+    """Papers distintos entre todas las plataformas (por DOI, o por id si no tiene)."""
+    return len({str(fila.get("doi") or clave).casefold()
+                for vistos in por_fuente.values() for clave, fila in vistos.items()})
+
+
+def _buscar(pid, token, cadenas, min_year, max_resultados, obligatorios=(), etapas=None, importantes=()):
     """Corre en un hilo aparte; la página consulta el avance en `progreso`.
     Busca cadena por cadena para poder mostrar el avance y parar pronto si
-    cancelan la búsqueda."""
-    fuentes = _fuentes(obligatorios)
+    cancelan la búsqueda.
+
+    `etapas` (cadenas por niveles, ver niveles.etapas): se ejecutan en orden,
+    del nivel más estricto al más amplio, y la búsqueda se detiene en cuanto
+    los papers únicos alcanzan config.UMBRAL_NIVEL. Sin etapas, todas las
+    cadenas se ejecutan juntas, como siempre."""
+    fuentes = _fuentes(obligatorios, rescates=not etapas)
+    etapas = etapas or [(None, [(c, c) for c in cadenas])]
     try:
+        por_fuente = {nombre: {} for nombre, _, _ in fuentes}
+        ejecutadas, niveles_corridos = [], []
+        for e, (nivel, lista) in enumerate(etapas):
+            etiqueta = f"nivel {nivel} · " if nivel else ""
+            for i, (nombre, activa, buscar) in enumerate(fuentes, start=1):
+                if not activa:
+                    _marcar(pid, token, i, "done", f"{nombre} — desactivada en config.py")
+                    continue
+                print(f"== Buscando en {nombre} ({etiqueta or 'todas las cadenas'}) ==")
+                for n, (cadena, original) in enumerate(lista, start=1):
+                    _marcar(pid, token, i, "active", f"{nombre} — {etiqueta}cadena {n} de {len(lista)}…")
+                    _unir(por_fuente[nombre], buscar([cadena], min_year, max_resultados), original)
+            ejecutadas += [original for _, original in lista if original not in ejecutadas]
+            if nivel is not None and nivel not in niveles_corridos:
+                niveles_corridos.append(nivel)
+            if e + 1 < len(etapas):
+                unicos = _unicos(por_fuente)
+                if unicos >= config.UMBRAL_NIVEL:
+                    print(f"  Nivel {nivel}: {unicos} papers únicos; alcanza el umbral ({config.UMBRAL_NIVEL}).")
+                    break
+                print(f"  Nivel {nivel}: {unicos} papers únicos, menos que el umbral "
+                      f"({config.UMBRAL_NIVEL}); se pasa a la etapa siguiente.")
+
         papers, con_resultados = [], 0
-        for i, (nombre, activa, buscar) in enumerate(fuentes, start=1):
+        for i, (nombre, activa, _) in enumerate(fuentes, start=1):
             if not activa:
-                _marcar(pid, token, i, "done", f"{nombre} — desactivada en config.py")
                 continue
-            print(f"== Buscando en {nombre} ==")
-            vistos = {}
-            for n, cadena in enumerate(cadenas, start=1):
-                _marcar(pid, token, i, "active", f"{nombre} — cadena {n} de {len(cadenas)}…")
-                _unir(vistos, buscar([cadena], min_year, max_resultados), cadena)
-            encontrados = list(vistos.values())
+            encontrados = list(por_fuente[nombre].values())
             _marcar(pid, token, i, "done", f"{nombre} — {len(encontrados)} resultados")
             if encontrados:
                 con_resultados += 1
@@ -445,7 +482,7 @@ def _buscar(pid, token, cadenas, min_year, max_resultados, obligatorios=()):
         # Scopus (y a veces los demás) no traen abstract: se pide por DOI antes de rankear
         completar_abstracts.completar(
             papers, lambda n, total: _marcar(pid, token, ultimo, "active", f"Completando abstracts — {n} de {total}…"))
-        ranked = rank_and_filter.rank_papers(papers, _palabras_clave(cadenas), obligatorios)
+        ranked = rank_and_filter.rank_papers(papers, _palabras_clave(ejecutadas), obligatorios, importantes)
         for n, paper in enumerate(ranked):
             paper["id"] = paper.get("doi") or paper.get("openalex_id") or f"sin-id-{n}"
         _marcar_origen_pdf(ranked)
@@ -461,12 +498,24 @@ def _buscar(pid, token, cadenas, min_year, max_resultados, obligatorios=()):
         else:
             _marcar(pid, token, ultimo + 1, "done", "Sci-Hub — desactivado en config.py")
         _terminar(pid, token, stage="results", papers=ranked, fuentes=con_resultados, seleccion=[],
-                  cadenas_usadas=len(cadenas), aviso=None)
+                  cadenas_usadas=len(ejecutadas), niveles_ejecutados=niveles_corridos, aviso=None)
     except Cancelada:
         print("  Búsqueda cancelada.")
     except Exception as exc:  # un fallo inesperado no debe dejar el proyecto en "loading" para siempre
         print(f"  [error] la búsqueda falló: {type(exc).__name__}: {exc}")
         _terminar(pid, token, stage="queries", aviso=f"La búsqueda falló ({type(exc).__name__}: {exc}).")
+
+
+def _plan_niveles(proyecto, cadenas):
+    """(etapas, importantes) para _buscar. Solo las cadenas generadas por niveles
+    tienen etapas; las demás se ejecutan todas juntas (etapas = None)."""
+    info = proyecto.get("intencion_cadenas") or {}
+    importantes = list(info.get("importantes") or [])
+    if info.get("modo") != "niveles":
+        return None, importantes
+    nivel_de = {d["cadena"]: d.get("nivel") for d in info.get("detalles") or [] if d.get("cadena")}
+    grupo = niveles.grupo_importantes(importantes) if proyecto.get("filtrar_importantes") else ""
+    return niveles.etapas(cadenas, nivel_de, grupo), importantes
 
 
 def iniciar_busqueda(pid, datos):
@@ -488,7 +537,7 @@ def iniciar_busqueda(pid, datos):
         respuesta = dict(proyecto)
     threading.Thread(target=_buscar, daemon=True,
                      args=(pid, token, cadenas, proyecto["min_year"], proyecto["max_resultados"],
-                           list(proyecto.get("obligatorios") or []))).start()
+                           list(proyecto.get("obligatorios") or []), *_plan_niveles(proyecto, cadenas))).start()
     return respuesta
 
 

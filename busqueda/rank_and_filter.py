@@ -19,6 +19,11 @@ KEYWORD_WEIGHT = 1.5
 # el abstract. Es más que cualquier keyword suelta: el usuario los fijó a mano
 # porque las cadenas tendían a perderlos.
 OBLIGATORIO_BONUS = 4.0
+# Por cada término importante (no obligatorio, lo detecta el LLM en las cadenas
+# por niveles: ver niveles.py) que aparece, escalado por su peso (1 a 5, con 3
+# como valor medio). Sube el ranking sin filtrar: un paper que no lo menciona no
+# se descarta.
+IMPORTANTE_BONUS = 1.5
 BASE_YEAR = 2015
 
 
@@ -41,7 +46,7 @@ def _menciona(texto, alternativa):
     return bool(termino) and re.search(rf"(?<!\w){re.escape(termino)}(?!\w)", texto) is not None
 
 
-def score_paper(row, keywords, obligatorios=()):
+def score_paper(row, keywords, obligatorios=(), importantes=()):
     score = 0.0
 
     citations = row.get("cited_by_count") or 0
@@ -62,10 +67,13 @@ def score_paper(row, keywords, obligatorios=()):
     score += OBLIGATORIO_BONUS * sum(1 for o in obligatorios or ()
                                      if any(_menciona(text, a) for a in o.get("alternativas", [])))
 
+    score += IMPORTANTE_BONUS * sum((i.get("peso") or 3) / 3 for i in importantes or ()
+                                    if any(_menciona(text, a) for a in i.get("alternativas", [])))
+
     return round(score, 3)
 
 
-def rank_papers(rows, keywords, obligatorios=()):
+def rank_papers(rows, keywords, obligatorios=(), importantes=()):
     for row in rows:
-        row["score"] = score_paper(row, keywords, obligatorios)
+        row["score"] = score_paper(row, keywords, obligatorios, importantes)
     return sorted(rows, key=lambda r: r["score"], reverse=True)

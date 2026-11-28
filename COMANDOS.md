@@ -170,6 +170,7 @@ No hay suite automatizada. Estos scripts evalúan cadenas, fichas y lectura de P
 | `python probar_postgres.py` | raíz | La base de datos (sin consumir APIs) |
 | `python probar_nvidia.py` | `procesamiento/` | Conexión con Nemotron y Nemotron Parse |
 | `python testeo_general.py` | `pruebas/` | Flujo completo contra un backend real en el puerto 8099: proyecto → cadenas → búsqueda → fichas → borrar. Consume cuota de APIs |
+| `python niveles_conceptos.py [max_resultados] [salida.json]` | `pruebas/` | Mide cuántos papers trae cada nivel k (2 a 5 conceptos unidos con AND) en OpenAlex, Semantic Scholar y Scopus, con DIAAS + INFOGEST + Machine Learning. Solo lee las APIs; consume cuota |
 | `python validar_fichas.py` | `pruebas/fichas/` | Valida las fichas de los papers seleccionados de cada proyecto guardado: estructura, cifras respaldadas por el texto, acuerdo de relevancia con un juez Nemotron ciego a la ficha y fidelidad. Escribe `resultados/validar_<archivo>.json`. Consume NVIDIA |
 | `python validar_fichas.py --muestra 10 --control 5` | `pruebas/fichas/` | Igual, para proyectos sin selección: 10 primeros del ranking + 5 del final como control |
 | `python validar_fichas.py --sin-procesar` | `pruebas/fichas/` | Valida solo las fichas ya generadas (no lee PDFs; solo llama al juez) |

@@ -32,6 +32,7 @@ export interface CamposProyecto {
   seleccion?: string[];
   min_year?: number | string | null;
   max_resultados?: number | string;
+  filtrar_importantes?: boolean;
   stage?: 'empty' | 'queries' | 'results';
   reiniciar?: boolean;
   rehacer_prompt?: boolean;

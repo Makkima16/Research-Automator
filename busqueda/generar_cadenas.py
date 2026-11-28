@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import config
 import llm_nvidia
+import niveles
 
 MAX_CADENAS = 12
 
@@ -91,6 +92,44 @@ dio variantes separadas por coma, inclúyelas (traducidas).
 - Devuelve también "obligatorios": un elemento por término obligatorio, en el mismo orden, con "termino" \
 tal como lo escribió el usuario y "alternativas": las que usaste en su grupo.
 """
+
+
+INSTRUCCIONES_NIVELES = """Eres un bibliotecario experto en búsquedas bibliográficas. El usuario describe un \
+tema de investigación y fija unos TÉRMINOS OBLIGATORIOS (anclas). El sistema armará las cadenas combinando las \
+anclas con AND; tú solo entregas los conceptos.
+
+1. "anclas": un elemento por término obligatorio, en el mismo orden, con:
+   - "termino": tal como lo escribió el usuario.
+   - "alternativas": PRIMERO el término tal cual (traducido al idioma pedido si hace falta; una sigla se \
+deja como sigla), luego su forma desarrollada si es una sigla, y luego 2 a 4 sinónimos, variantes o formas en \
+que un autor se refiere a ese concepto aunque no lo nombre de forma explícita (por ejemplo, para machine \
+learning: neural network, random forest, deep learning). Cada alternativa debe ser IGUAL de específica que el \
+término o más: nunca un concepto más general que lo contiene (para un protocolo concreto, no el tipo de \
+ensayo en general; para un índice concreto, no "calidad" en general), porque cada ancla filtra la búsqueda. \
+Sin abreviaturas ambiguas que también signifiquen otra cosa (ML también es mililitro). Si el usuario dio \
+variantes separadas por coma, inclúyelas.
+   - "peso": de 1 a 5, qué tan central es el concepto para la intención del tema (5 = imprescindible).
+2. "importantes": de 3 a 8 conceptos del tema que NO son obligatorios pero sí relevantes (material, variable, \
+método, aplicación...), con "termino", "alternativas" (2 a 4) y "peso" (1 a 5). No repitas las anclas.
+3. "intencion_consolidada": 2 a 4 frases con la intención de búsqueda.
+
+Reglas para todas las alternativas: términos de 1 a 3 palabras, como los escribiría un autor en el título o \
+el resumen, SIN comillas ni operadores. Los términos en español van SIEMPRE con tildes y ñ.
+Idioma de los términos: {idioma}.
+Responde SOLO con un objeto JSON: {{"anclas": [{{"termino": "...", "alternativas": ["..."], "peso": 5}}], \
+"importantes": [{{"termino": "...", "alternativas": ["..."], "peso": 3}}], "intencion_consolidada": "..."}}."""
+
+
+class Concepto(BaseModel):
+    termino: str
+    alternativas: list[str] = Field(default_factory=list)
+    peso: float | None = None
+
+
+class ConceptosNiveles(BaseModel):
+    anclas: list[Concepto]
+    importantes: list[Concepto] = Field(default_factory=list)
+    intencion_consolidada: str = ""
 
 
 class Estrategia(BaseModel):
@@ -453,13 +492,85 @@ def cadenas_basicas(tema, n, terminos=()):
     return _limpiar([asegurar_obligatorios(c, conceptos) for c in candidatas], n)
 
 
+def generar_por_niveles(tema, n, idioma, terminos):
+    """Cadenas por niveles (ver niveles.py): el LLM entrega las anclas (los términos
+    obligatorios) con sus alternativas y su peso, y los términos importantes; el código
+    arma las combinaciones. Devuelve (cadenas, info) o lanza ValueError."""
+    en_idioma, _ = IDIOMAS[idioma]
+    usuario = f"Tema: {tema}\n\nTérminos obligatorios:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(terminos, 1))
+    try:
+        res = ConceptosNiveles.model_validate_json(
+            llm_nvidia.chat_json(INSTRUCCIONES_NIVELES.format(idioma=en_idioma), usuario, timeout=120))
+    except (ValidationError, ValueError, requests.RequestException) as exc:
+        motivo = _secreto_fuera(str(exc)).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        raise ValueError(f"nvidia: {motivo}") from exc
+
+    del_modelo = [Obligatorio(termino=a.termino, alternativas=a.alternativas) for a in res.anclas]
+    conceptos = conceptos_obligatorios(terminos, del_modelo, idioma)
+    # El término que escribió el usuario va siempre primero en su grupo: el modelo
+    # a veces lo reemplazaba por sinónimos y la cadena dejaba de buscar «DIAAS»
+    for c in conceptos:
+        propios = [t for t in (_termino(v) for v in _variantes_usuario(c["termino"])) if t]
+        claves = {_clave_termino(p) for p in propios}
+        c["alternativas"] = (propios + [a for a in c["alternativas"]
+                                        if _clave_termino(a) not in claves])[:MAX_ALTERNATIVAS_OBLIGATORIO]
+    peso_de = {_clave_termino(a.termino): a.peso for a in res.anclas}
+    for i, c in enumerate(conceptos):
+        peso = peso_de.get(_clave_termino(c["termino"]))
+        c["peso"] = peso if peso is not None else (res.anclas[i].peso if i < len(res.anclas) else None)
+    if len(conceptos) < config.K_MIN:
+        raise ValueError("no quedaron suficientes anclas con alternativas")
+    anclas = niveles.ponderar(conceptos)
+    armadas = niveles.armar(anclas, n)
+
+    cadenas_crudas = [a["cadena"] for a in armadas]
+    if idioma in ("es", "ambos"):
+        con_tilde = _restaurar_tildes(cadenas_crudas)
+        cadenas_crudas = [con_tilde.get(c, c) for c in cadenas_crudas]
+    cadenas, detalles = [], []
+    for armada, cruda in zip(armadas, cadenas_crudas):
+        cadena = _normalizar(cruda, idioma)
+        if cadena and cadena not in cadenas:
+            cadenas.append(cadena)
+            detalles.append({**armada, "cadena": cadena})
+    if not cadenas:
+        raise ValueError("no se pudo armar ninguna cadena por niveles")
+
+    claves_anclas = {_clave_termino(alt) for a in anclas for alt in a["alternativas"]}
+    importantes = []
+    for imp in res.importantes:
+        alternativas = [t for t in dict.fromkeys(_termino(a) for a in [imp.termino, *imp.alternativas]) if t]
+        alternativas = [a for a in alternativas if _clave_termino(a) not in claves_anclas]
+        if alternativas:
+            importantes.append({"termino": imp.termino, "alternativas": alternativas[:5],
+                                "peso": niveles.normalizar_peso(imp.peso)})
+
+    completos = {c["termino"]: c for c in completar_alternativas(cadenas, conceptos)}
+    obligatorios = [{**completos.get(a["termino"], a), "peso": a["peso"], "peso_final": a["peso_final"],
+                     **({"conteo": a["conteo"]} if "conteo" in a else {})} for a in anclas]
+    info = {"modo": "niveles", "intencion_consolidada": res.intencion_consolidada or "",
+            "detalles": detalles, "obligatorios": obligatorios, "importantes": importantes,
+            "cadenas_recomendadas": niveles.recomendadas(len(anclas))}
+    return cadenas, info
+
+
 def generar(tema, n, idioma="es", terminos_clave=None):
     """Devuelve (cadenas, aviso, info). `aviso` es None si las generó el LLM.
-    `info["obligatorios"]` trae cada término obligatorio con sus alternativas."""
+    `info["obligatorios"]` trae cada término obligatorio con sus alternativas.
+    Con config.CADENAS_POR_NIVELES y 2 o más términos obligatorios, las cadenas
+    salen por niveles (generar_por_niveles); si eso falla, se usan las
+    estrategias de siempre."""
     n = max(1, min(int(n), MAX_CADENAS))
     if idioma not in IDIOMAS:
         idioma = "en"
     terminos = limpiar_terminos_clave(terminos_clave)
+    if config.CADENAS_POR_NIVELES and len(terminos) >= config.K_MIN:
+        try:
+            cadenas, info = generar_por_niveles(tema, n, idioma, terminos)
+            return cadenas, None, info
+        except Exception as exc:  # red, JSON malformado, cuota: se sigue con las estrategias
+            print(f"  [aviso] no se pudieron armar las cadenas por niveles: {type(exc).__name__}: "
+                  f"{_secreto_fuera(str(exc))[:160]}")
     try:
         cadenas, info = _llamar_llm(tema, n, idioma, terminos)
         return cadenas, None, info
